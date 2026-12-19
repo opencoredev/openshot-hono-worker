@@ -531,6 +531,13 @@ app.get(
 	(c) => c.json({ ok: true })
 );
 
+// Keep the short public URL, but never stream two attempts into the same object
+// just because their public IDs collide.
+function newUpload() {
+  const uuid = crypto.randomUUID();
+  return { id: uuid.slice(0, 8), r2Key: `uploads/${uuid}` };
+}
+
 // Upload (token-protected)
 app.post(
   "/api/upload",
@@ -545,8 +552,7 @@ app.post(
       return c.json({ error: "No file provided" }, 400);
     }
 
-    const id = crypto.randomUUID().split("-")[0]!;
-    const r2Key = `uploads/${id}/${file.name}`;
+    const { id, r2Key } = newUpload();
     const width = formData.get("width") as string | null;
     const height = formData.get("height") as string | null;
     const durationStr = formData.get("duration") as string | null;
@@ -559,9 +565,9 @@ app.post(
       customMetadata: { originalName: file.name },
     });
 
-    await c.env.DB.prepare(
+    const inserted = await c.env.DB.prepare(
       `INSERT INTO uploads (id, filename, content_type, size, width, height, r2_key, media_type, duration)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
     )
       .bind(
         id,
@@ -575,6 +581,10 @@ app.post(
         durationStr ? parseFloat(durationStr) : null,
       )
       .run();
+    if (inserted.meta.changes === 0) {
+      await c.env.BUCKET.delete(r2Key);
+      return c.json({ error: "Upload ID already in use. Retry the upload." }, 409);
+    }
 
     const origin = new URL(c.req.url).origin;
     return c.json(
@@ -674,8 +684,7 @@ app.put(
       return c.json({ error: "Request body is required" }, 400);
     }
 
-    const id = crypto.randomUUID().split("-")[0]!;
-    const r2Key = `uploads/${id}/${filename}`;
+    const { id, r2Key } = newUpload();
     const mediaTypeHeader = c.req.header("X-Media-Type");
     const mediaType = mediaTypeHeader || (isVideoContentType(contentType) ? "video" : "image");
     const width = c.req.header("X-Width");
@@ -691,9 +700,9 @@ app.put(
 
     const size = contentLength ? parseInt(contentLength, 10) : 0;
 
-    await c.env.DB.prepare(
+    const inserted = await c.env.DB.prepare(
       `INSERT INTO uploads (id, filename, content_type, size, width, height, r2_key, media_type, duration)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
     )
       .bind(
         id,
@@ -707,6 +716,10 @@ app.put(
         duration ? parseFloat(duration) : null,
       )
       .run();
+    if (inserted.meta.changes === 0) {
+      await c.env.BUCKET.delete(r2Key);
+      return c.json({ error: "Upload ID already in use. Retry the upload." }, 409);
+    }
 
     const origin = new URL(c.req.url).origin;
     return c.json(
